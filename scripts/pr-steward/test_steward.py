@@ -27,8 +27,9 @@ import tempfile
 import unittest
 from unittest.mock import Mock, patch
 
-import events
-from events import BASE, FORK, LABEL
+with patch.dict(os.environ, {"GITHUB_REPOSITORY": "contributor/apollo"}):
+    import events
+from events import AUTHOR, BASE, FORK, LABEL
 from github_io import push_fork
 import review
 import steward
@@ -39,7 +40,7 @@ WRITER = "fixture-steward[bot]"
 
 
 def pull():
-    return {"number": 7, "state": "open", "draft": False, "user": {"login": "nobodyiam"},
+    return {"number": 7, "state": "open", "draft": False, "user": {"login": AUTHOR},
             "base": {"ref": "master", "repo": {"full_name": BASE}},
             "head": {"ref": "docs/guide", "sha": HEAD,
                      "repo": {"full_name": FORK, "private": False, "default_branch": "master"}},
@@ -221,16 +222,17 @@ class Handling(unittest.TestCase):
     def test_dispatch_binds_the_payload_to_the_configured_repositories_and_default_branch(self):
         event_file = self.folder / "github-event.json"
         event = {"inputs": {"source_repository": BASE, "source_run_id": "11", "attempt": "0"},
-                 "repository": {"full_name": FORK, "default_branch": "trunk"}}
+                 "repository": {"full_name": FORK, "fork": True, "default_branch": "trunk"}}
         api = Mock()
         api.get.return_value = signal()
+        api.request.return_value = {"parent": {"full_name": BASE}, "default_branch": "trunk"}
         with patch.dict(os.environ, {"GITHUB_EVENT_PATH": str(event_file), "GITHUB_REF": "refs/heads/trunk"}):
             steward.save(event_file, event)
             self.assertEqual((signal(), False, 0), steward.load_run(api))
             api.get.assert_called_once_with("actions/runs/11")
             invalid = [
-                dict(event, repository={"full_name": BASE, "default_branch": "trunk"}),
-                dict(event, repository={"full_name": FORK, "default_branch": "topic"}),
+                dict(event, repository={"full_name": BASE, "fork": True, "default_branch": "trunk"}),
+                dict(event, repository={"full_name": FORK, "fork": True, "default_branch": "topic"}),
                 dict(event, inputs=dict(event["inputs"], source_repository="other/repo")),
                 dict(event, inputs=dict(event["inputs"], source_run_id="../../other")),
             ]
@@ -238,6 +240,11 @@ class Handling(unittest.TestCase):
                 with self.subTest(payload=payload), self.assertRaises(ValueError):
                     steward.save(event_file, payload)
                     steward.load_run(api)
+            api.get.assert_called_once()
+            steward.save(event_file, event)
+            api.request.return_value = {"parent": {"full_name": "other/source"}, "default_branch": "trunk"}
+            with self.assertRaises(ValueError):
+                steward.load_run(api)
             api.get.assert_called_once()
 
     def test_receipts_belong_to_the_configured_app_even_on_inline_comments(self):
@@ -295,7 +302,7 @@ class Handling(unittest.TestCase):
             self.publish("ready", "All checks passed.", final=True)
             self.publish("ready", "All checks passed.", final=True)
         self.assertEqual(1, sum(p == "issues/7/comments" for p, _ in self.api.writes))
-        self.assertIn("@nobodyiam", self.api.issue_comments[0]["body"])
+        self.assertIn(f"@{AUTHOR}", self.api.issue_comments[0]["body"])
         self.api.issue_comments.append({"user": {"login": "reviewer", "type": "User"}, "body": "Thanks!"})
         with patch("steward.ready_checks", return_value=True):
             self.prepare(final=True)
@@ -343,7 +350,7 @@ class Handling(unittest.TestCase):
     def test_editing_an_earlier_answer_reopens_assessment(self):
         for is_inline in (False, True):
             with self.subTest(is_inline=is_inline):
-                original = {"id": 40, "user": {"login": "nobodyiam", "type": "User"},
+                original = {"id": 40, "user": {"login": AUTHOR, "type": "User"},
                             "body": "Investigating", "created_at": "2026-10-01"}
                 comments, inline = [], []
                 if is_inline:
@@ -386,7 +393,7 @@ class Handling(unittest.TestCase):
             (self.folder / "output").write_text("")
             self.prepare(final=True)
             self.assertEqual("", (self.folder / "output").read_text())
-            answer = {"user": {"login": "nobodyiam", "type": "User"}, "id": 90,
+            answer = {"user": {"login": AUTHOR, "type": "User"}, "id": 90,
                       "created_at": "2026-11-29T04:00:00Z", "body": "Only the existing clients."}
             for channel in (self.api.issue_comments, self.api.review_comments):
                 channel.append(dict(answer, in_reply_to_id=21) if channel is self.api.review_comments else answer)

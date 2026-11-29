@@ -52,12 +52,16 @@ def simple(action, text=""):
 def load_run(api):
     payload = read(Path(os.environ["GITHUB_EVENT_PATH"]))
     args = payload["inputs"]
-    if (args.get("source_repository") != BASE or payload["repository"]["full_name"] != FORK
+    if (not FORK or not payload["repository"]["fork"] or args.get("source_repository") != BASE
+            or payload["repository"]["full_name"] != FORK
             or os.environ["GITHUB_REF"] != "refs/heads/" + payload["repository"]["default_branch"]):
         raise ValueError("Expected a dispatch from the configured upstream to the fork default branch")
     source, attempt = args["source_run_id"], int(args.get("attempt") or 0)
     if not re.fullmatch(r"[1-9]\d{0,19}", source) or not 0 <= attempt <= 2:
         raise ValueError("Unexpected replay parameters")
+    repo = api.request(f"repos/{FORK}")
+    if (repo.get("parent") or {}).get("full_name") != BASE or repo["default_branch"] != payload["repository"]["default_branch"]:
+        raise ValueError("The receiving fork or its default branch changed")
     return api.get("actions/runs/" + source), args.get("final_only") == "true", attempt
 
 
@@ -318,8 +322,6 @@ def recover(api, run, final_only, attempt):
 
 if __name__ == "__main__":
     api = GitHub(BASE)
-    if os.environ["GITHUB_REPOSITORY"] != FORK:
-        sys.exit(0)
     run, final_only, attempt = load_run(api)
     folder = Path(os.environ["RUNNER_TEMP"]) / "steward"
     folder.mkdir(exist_ok=True)

@@ -4,7 +4,9 @@ PR Steward runs on the default branch of this fork. It receives `source_reposito
 
 ## Pilot policy
 
-Change `policy.json` here to select the author, base branch, five-PR limit, maximum diff size, CI workflows and required checks. The pilot label records enrollment, including closed PRs. The allowed file paths are in `events.py`. The instructions for deciding whether to skip, answer, fix or hand off are in `prompt.md`. These changes take effect on this fork's default branch.
+Change `policy.json` here to select the upstream repository, base branch, five-PR limit, maximum diff size, CI workflows and required checks. The pilot label records enrollment, including closed PRs. The allowed file paths are in `events.py`. The instructions for deciding whether to skip, answer, fix or hand off are in `prompt.md`. These changes take effect on this fork's default branch. The receiving repository and the PR author are derived from the running fork and its owner.
+
+Create upstream feature branches from the upstream base. For this checkout, run `git fetch apollo` and `git switch --no-track -c my-feature apollo/master`, then push the feature branch to `origin`. This keeps the fork's own controller commits out of the upstream feature PR.
 
 ## Setup
 

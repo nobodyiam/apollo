@@ -1,8 +1,6 @@
 {
   "upstream": "apolloconfig/apollo",
   "base_branch": "master",
-  "fork": "nobodyiam/apollo",
-  "author": "nobodyiam",
   "pilot_label": "pr-steward-pilot",
   "max_prs": 5,
   "max_files": 8,

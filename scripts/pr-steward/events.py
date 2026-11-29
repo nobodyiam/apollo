@@ -27,7 +27,9 @@ from github_io import query_string
 
 POLICY = json.loads(Path(__file__).with_name("policy.json").read_text())
 BASE, BASE_BRANCH = POLICY["upstream"], POLICY["base_branch"]
-FORK, AUTHOR, LABEL = POLICY["fork"], POLICY["author"], POLICY["pilot_label"]
+FORK = os.environ.get("GITHUB_REPOSITORY", "")
+AUTHOR = FORK.partition("/")[0]
+LABEL = POLICY["pilot_label"]
 RELAY = ".github/workflows/pr-event-signal.yml"
 CI_FILES = set(POLICY["ci_workflows"])
 BOTS = {"github-actions[bot]", "coderabbitai[bot]", "copilot-pull-request-reviewer[bot]",
