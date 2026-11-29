@@ -78,17 +78,25 @@ def review_event(api, run, pr, object_id):
         # GitHub keeps the original author on a review dismissed by a maintainer.
         # A dismissal can only wake a fresh read of the current review state.
         return {"kind": "status", "id": f"dismissed-{object_id}"}
-    if (user["id"] != run["actor"]["id"] or
-            our_comment(item) and "<!-- apollo-pr-steward:" in body):
+    editor = False
+    if user["id"] != run["actor"]["id"]:
+        if not item.get("node_id") or not run["actor"].get("node_id"):
+            return None
+        query = "query($id:ID!){node(id:$id){... on Comment{editor{... on Node{id}}}}}"
+        node = api.graphql(query, id=item["node_id"]).get("node") or {}
+        editor = (node.get("editor") or {}).get("id") == run["actor"]["node_id"]
+        if not editor:
+            return None
+    if our_comment(item) and "<!-- apollo-pr-steward:" in body:
         return None
     # A participant can ask a question on an enrolled PR. Bot input is limited to
     # the installed review apps so that status reporters cannot start feedback loops.
-    if user["type"] == "Bot" and user["login"] not in BOTS:
+    if user["type"] == "Bot" and user["login"] not in BOTS and not editor:
         return None
     fingerprint = hashlib.sha256(body.encode()).hexdigest()[:16]
     event = {"kind": kind, "id": f"{kind}-{object_id}-{fingerprint}", "body": body[:16000],
              "url": item["html_url"], "author": user["login"], "author_type": user["type"],
-             "association": item.get("author_association")}
+             "association": item.get("author_association"), "verified_editor": editor}
     if kind == "pull_request_review_comment":
         event.update(path=item["path"], line=item.get("line"), hunk=item.get("diff_hunk", "")[-3500:],
                      root=item.get("in_reply_to_id") or object_id)
@@ -98,6 +106,11 @@ def review_event(api, run, pr, object_id):
             or "<!-- codex-review-state:v1 " in body and user["login"] == "chatgpt-codex-connector[bot]"):
         event["kind"] = "status"
     return event
+
+
+def linked_pulls(run):
+    return [pr["number"] for pr in run["pull_requests"]
+            if pr.get("url") == f"https://api.github.com/repos/{BASE}/pulls/{pr['number']}"]
 
 
 def identify(api, run):
@@ -140,7 +153,7 @@ def identify(api, run):
         if run["event"] != "issue_comment":
             # On fork reviews GitHub can report the base repository and omit
             # pull_requests, but it still supplies the PR's source branch.
-            linked = [p["number"] for p in run["pull_requests"]]
+            linked = linked_pulls(run)
             if run["head_branch"] != ticket["ref"] or linked and number not in linked:
                 return None
         # The source workflow's title is untrusted. Re-fetch the actual comment
@@ -148,13 +161,25 @@ def identify(api, run):
         event = review_event(api, run, pr, object_id)
     else:
         if (path not in {f".github/workflows/{name}.yml" for name in CI_FILES}
-                or run["event"] not in {"pull_request", "pull_request_target"}
+                or run["event"] not in {"pull_request", "pull_request_target", "issue_comment"}
                 or run["conclusion"] not in TERMINAL_FAILURE | {"success", "neutral", "skipped"}
                 or run["workflow_id"] != api.get("actions/workflows/" + path.rsplit("/", 1)[1])["id"]):
             return None
-        numbers = [p["number"] for p in run["pull_requests"]]
+        if run["event"] == "issue_comment":
+            # Comment-triggered CI executes on the base branch. The verified comment
+            # wakes a fresh status check and is never consumed as a new review.
+            match = re.fullmatch(r"PR event ([1-9]\d*) ([1-9]\d*)", run["display_title"])
+            if not match:
+                return None
+            number, object_id = map(int, match.groups())
+            pr = api.get(f"pulls/{number}")
+            ticket = destination(pr)
+            if not ticket or not review_event(api, run, pr, object_id):
+                return None
+            return pr, ticket, {"kind": "status", "id": f"status-{run['id']}-{run['run_attempt']}"}
+        numbers = linked_pulls(run)
         head_repo = (run.get("head_repository") or {}).get("full_name")
-        if not numbers and head_repo == FORK and run["event"] == "pull_request":
+        if not numbers and head_repo == FORK:
             head = query_string(head_repo.split("/")[0] + ":" + run["head_branch"])
             numbers = [p["number"] for p in api.list(f"pulls?state=open&base={query_string(BASE_BRANCH)}&head={head}")]
         if len(numbers) != 1:
@@ -164,8 +189,9 @@ def identify(api, run):
         if not ticket:
             return None
         if run["event"] == "pull_request_target":
-            # The CLA workflow runs on the base SHA. Its results can wake a fresh
-            # readiness check but cannot authorize a repair to the head branch.
+            if head_repo not in {FORK, BASE} or head_repo == FORK and run["head_branch"] != ticket["ref"]:
+                return None
+            # A target workflow can execute on the base SHA. Only refresh readiness.
             event = {"kind": "status", "id": f"status-{run['id']}"}
         else:
             if (ticket["head"], ticket["repo"], ticket["ref"]) != (

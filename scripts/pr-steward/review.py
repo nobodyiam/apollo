@@ -236,5 +236,5 @@ def was_sent(items, receipt):
 
 def trusted_reviewer(event):
     return (event["kind"] in {"pull_request_review", "pull_request_review_comment"} and event.get("author_type") == "User"
-            or event.get("author") in BOTS or event.get("author") == AUTHOR
+            or event.get("verified_editor") or event.get("author") in BOTS or event.get("author") == AUTHOR
             or event.get("association") in {"OWNER", "MEMBER", "COLLABORATOR", "CONTRIBUTOR"})

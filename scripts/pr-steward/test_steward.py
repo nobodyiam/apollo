@@ -133,6 +133,27 @@ class Events(unittest.TestCase):
         self.api.item["pull_request_url"] += "1"
         self.assertIsNone(events.identify(self.api, signal()))
 
+    def test_cross_author_edit_requires_the_canonical_last_editor(self):
+        self.api.item["node_id"] = "CO_node"
+        run = dict(signal(), actor={"id": 19, "node_id": "U_editor"})
+        with patch.object(self.api, "graphql", return_value={"node": {"editor": {"id": "U_editor"}}}):
+            event = events.identify(self.api, run)[2]
+            self.assertTrue(event["verified_editor"])
+            self.assertTrue(review.trusted_reviewer(event))
+        with patch.object(self.api, "graphql", return_value={"node": {"editor": {"id": "U_elsewhere"}}}):
+            self.assertIsNone(events.identify(self.api, run))
+
+    def test_comment_triggered_ci_and_target_runs_only_wake_readiness(self):
+        ci = dict(signal(), path=".github/workflows/build.yml", workflow_id=42, event="issue_comment", run_attempt=1)
+        self.api.item["issue_url"] = f"https://api.github.com/repos/{BASE}/issues/7"
+        self.assertEqual("status", events.identify(self.api, ci)[2]["kind"])
+        self.assertIsNone(events.identify(self.api, dict(ci, display_title="Unrelated issue title")))
+        target = dict(ci, event="pull_request_target", head_repository={"full_name": FORK}, head_sha="d" * 40)
+        self.assertEqual("status", events.identify(self.api, target)[2]["kind"])
+        foreign = dict(target, head_repository={"full_name": BASE},
+                       pull_requests=[{"number": 7, "url": "https://api.github.com/repos/other/project/pulls/7"}])
+        self.assertIsNone(events.identify(self.api, foreign))
+
     def test_general_review_and_conversation(self):
         self.api.item["issue_url"] = f"https://api.github.com/repos/{BASE}/issues/7"
         event = events.identify(self.api, dict(signal(), event="issue_comment"))[2]
@@ -149,7 +170,7 @@ class Events(unittest.TestCase):
     def test_rejects_spoofed_workflow_and_closed_or_foreign_branch(self):
         for change in [dict(workflow_id=122), dict(path=".github/workflows/unrelated.yml"),
                        dict(display_title="PR event 7 $(anything)"), dict(event="push"), dict(head_branch="other"),
-                       dict(pull_requests=[{"number": 8}])]:
+                       dict(pull_requests=[{"number": 8, "url": f"https://api.github.com/repos/{BASE}/pulls/8"}])]:
             self.assertIsNone(events.identify(self.api, dict(signal(), **change)))
         pr = self.api.pr
         for name in ["master", "release/2.5", "gh-pages"]:
