@@ -1,0 +1,197 @@
+#
+# Copyright 2026 Apollo Authors
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+# http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+#
+
+name: PR Steward
+
+on:
+  pull_request:
+    paths:
+      - .github/workflows/pr-steward.yml
+      - scripts/pr-steward/**
+  workflow_dispatch:
+    inputs:
+      source_repository:
+        description: Repository that delivered the original PR event
+        required: true
+        type: string
+      source_run_id:
+        description: Original upstream review signal or CI run ID
+        required: true
+        type: string
+      final_only:
+        description: Recheck readiness after handling the feedback
+        type: boolean
+        default: false
+      attempt:
+        description: Number of retries after the PR changed
+        type: string
+        default: '0'
+
+permissions: {}
+concurrency:
+  group: pr-steward-${{ github.event_name }}
+  queue: max
+
+env:
+  FORK_DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+  PYTHONDONTWRITEBYTECODE: '1'
+
+jobs:
+  test:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - run: python3 -m unittest discover -s scripts/pr-steward -v
+
+  prepare:
+    if: >-
+      github.event_name == 'workflow_dispatch' && github.event.repository.fork && vars.PR_STEWARD_ENABLED == 'true' &&
+      github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: pr-steward-publisher
+    permissions:
+      contents: read
+    outputs:
+      active: ${{ steps.prepare.outputs.active }}
+      model: ${{ steps.prepare.outputs.model }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - id: upstream
+        uses: actions/create-github-app-token@fee1f7d63c2ff003460e3d139729b119787bc349 # v2
+        with:
+          app-id: ${{ vars.PR_STEWARD_APP_ID }}
+          private-key: ${{ secrets.PR_STEWARD_APP_PRIVATE_KEY }}
+          owner: apolloconfig
+          repositories: apollo
+          permission-actions: read
+          permission-contents: read
+          permission-issues: read
+          permission-pull-requests: read
+          permission-checks: read
+          permission-statuses: read
+      - id: prepare
+        env:
+          GH_TOKEN: ${{ steps.upstream.outputs.token }}
+          PR_STEWARD_BOT_LOGIN: ${{ format('{0}[bot]', steps.upstream.outputs.app-slug) }}
+        run: python3 scripts/pr-steward/steward.py prepare
+      - if: steps.prepare.outputs.active == 'true'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: steward-input
+          path: ${{ runner.temp }}/steward/
+          if-no-files-found: error
+          retention-days: 1
+          overwrite: true
+
+  assess:
+    needs: prepare
+    if: needs.prepare.outputs.model == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: steward-input
+          path: ${{ runner.temp }}/steward
+      - name: Assess the current diff and feedback
+        uses: openai/codex-action@306c6a196a99dcc6582530c396a19d2672d5e9ec # v1
+        with:
+          openai-api-key: ${{ secrets.OPENAI_API_KEY }}
+          prompt-file: ${{ runner.temp }}/steward/prompt.md
+          output-file: ${{ runner.temp }}/steward/plan.json
+          output-schema-file: ${{ github.workspace }}/scripts/pr-steward/plan.schema.json
+          working-directory: ${{ runner.temp }}/steward
+          permission-profile: ':read-only'
+          safety-strategy: drop-sudo
+          allow-users: '*'
+          allow-bot-users: ${{ github.actor }}
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: steward-assessment
+          path: ${{ runner.temp }}/steward/plan.json
+          if-no-files-found: error
+          retention-days: 1
+          overwrite: true
+
+  publish:
+    needs: [prepare, assess]
+    if: >-
+      always() && !cancelled() &&
+      (needs.prepare.result == 'failure' || needs.prepare.outputs.active == 'true')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: pr-steward-publisher
+    permissions:
+      contents: read
+      actions: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - id: upstream
+        uses: actions/create-github-app-token@fee1f7d63c2ff003460e3d139729b119787bc349 # v2
+        with:
+          app-id: ${{ vars.PR_STEWARD_APP_ID }}
+          private-key: ${{ secrets.PR_STEWARD_APP_PRIVATE_KEY }}
+          owner: apolloconfig
+          repositories: apollo
+          permission-actions: write
+          permission-contents: read
+          permission-issues: read
+          permission-pull-requests: write
+          permission-checks: read
+          permission-statuses: read
+      - if: needs.prepare.result == 'success' && needs.assess.result != 'failure'
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: steward-input
+          path: ${{ runner.temp }}/steward
+      - if: needs.assess.result == 'success'
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: steward-assessment
+          path: ${{ runner.temp }}/steward
+      - if: needs.prepare.result == 'success' && needs.assess.result != 'failure'
+        env:
+          GH_TOKEN: ${{ steps.upstream.outputs.token }}
+          PR_STEWARD_BOT_LOGIN: ${{ format('{0}[bot]', steps.upstream.outputs.app-slug) }}
+          FORK_ACTIONS_TOKEN: ${{ github.token }}
+          FORK_DEPLOY_KEY: ${{ secrets.PR_STEWARD_FORK_SSH_KEY }}
+        run: python3 scripts/pr-steward/steward.py publish
+      - if: >-
+          !cancelled() && steps.upstream.outcome == 'success' &&
+          (failure() || needs.prepare.result == 'failure' || needs.assess.result == 'failure')
+        env:
+          GH_TOKEN: ${{ steps.upstream.outputs.token }}
+          PR_STEWARD_BOT_LOGIN: ${{ format('{0}[bot]', steps.upstream.outputs.app-slug) }}
+          FORK_ACTIONS_TOKEN: ${{ github.token }}
+        run: python3 scripts/pr-steward/steward.py recover

@@ -1,0 +1,31 @@
+{
+  "upstream": "apolloconfig/apollo",
+  "base_branch": "master",
+  "fork": "nobodyiam/apollo",
+  "author": "nobodyiam",
+  "pilot_label": "pr-steward-pilot",
+  "max_prs": 5,
+  "max_files": 8,
+  "max_changed_lines": 400,
+  "ci_workflows": [
+    "build",
+    "code-style-check",
+    "license",
+    "cla",
+    "javascript-test",
+    "openapi-compatibility",
+    "portal-ui-e2e",
+    "portal-login-e2e",
+    "external-discovery-smoke",
+    "docker-validation",
+    "commit_lint",
+    "codeql"
+  ],
+  "required_checks": [
+    "build (17)",
+    "build (21)",
+    "code-style-check",
+    "license",
+    "CLAssistant"
+  ]
+}
